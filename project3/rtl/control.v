@@ -34,7 +34,7 @@ module control (
     localparam REG    = 7'b0110011;
     localparam SYS =  7'h73;     // looked this up
 
-    localparam EBREAK_INST = 32'h00100073;   // the one exact ebreak encoding
+    localparam EBREAK_INST = 32'h00100073;  // le e-break
 
 
 
@@ -106,14 +106,13 @@ module control (
                 o_is_branch  = 1'b1;
                 o_imm_format = 6'd8;   
                 o_unsigned   = funct3[1];
-                // 010, 011 not legal (no if allowed in combinational logic)
-                o_illegal_inst = (funct3 == 3'b010) | (funct3 == 3'b011);
+                o_illegal_inst = (funct3 == 3'b010) | (funct3 == 3'b011); //cuz  not legal
             end
 
 
             JAL: begin
                 o_is_jal     = 1'b1;
-                o_imm_format = 6'd32;   
+                o_imm_format = 6'b32;   
                 o_reg_wen    = 1'b1;
                 o_wb_sel     = 2'b10;
             end
@@ -130,15 +129,15 @@ module control (
                 
                 o_imm_format =  6'd2;    // I-type
                 o_op2_sel    =  1'b1;    // address = rs1 + imm
-                o_wb_sel     =  2'b01;   // write loaded data, not the ALU result
+                o_wb_sel     =  2'b01;   
                 o_reg_wen = 1'b1;
                 o_mem_read_en =  1'b1;
                 o_is_load =  1'b1;
             end
 
             STORE: begin
-                o_imm_format =  6'd4;    // S-type (immediate split across inst[31:25] and [11:7])
-                o_op2_sel    =  1'b1;    // address = rs1 + imm
+                o_imm_format =  6'd4;    // S-type 
+                o_op2_sel    =  1'b1;    
                 o_mem_wr_en = 1'b1;
                 o_is_store =  1'b1;
             end
