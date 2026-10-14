@@ -1,0 +1,22 @@
+vsim -gui work.hart_tb
+# vsim -gui work.hart_tb 
+# Start time: 16:45:36 on Oct 11,2026
+# Loading work.hart_tb
+# Loading work.hart
+# Loading work.control
+# Loading work.rf
+# Loading work.imm
+# Loading work.alu
+# Loading work.branch
+# Loading work.memory_access
+# Loading work.data_loader
+# Loading work.trap
+run
+# Loading program.
+# ** Warning: (vsim-7) Failed to open readmem file "program.mem" in read mode.
+# No such file or directory. (errno = ENOENT)    : C:/Users/ishaa/riscv32i-arch-course-starter-fa26/riscv32i-arch-course-starter-fa26/project3/rtl/tb.v(89)
+#    Time: 0 ps  Iteration: 0  Instance: /hart_tb
+# Resetting hart.
+# PC         Inst     rs1            rs2            [rd, load, store]
+# End time: 18:08:47 on Oct 11,2026, Elapsed time: 1:23:11
+# Errors: 0, Warnings: 2
