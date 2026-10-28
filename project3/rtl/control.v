@@ -112,7 +112,7 @@ module control (
 
             JAL: begin
                 o_is_jal     = 1'b1;
-                o_imm_format = 6'b32;   
+                o_imm_format = 6'd32;   
                 o_reg_wen    = 1'b1;
                 o_wb_sel     = 2'b10;
             end

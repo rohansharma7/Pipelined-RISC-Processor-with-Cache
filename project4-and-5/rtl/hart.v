@@ -3,7 +3,6 @@ module hart #(
     // address and start executing instructions from there.
     parameter RESET_ADDR = 32'h00000000
 ) (
-    // Global clock.
     input  wire        i_clk,
     // Synchronous active-high reset.
     input  wire        i_rst,
@@ -144,7 +143,7 @@ localparam[2:0] STATE_EXECUTE = 3'b011;
 localparam[2:0] STATE_MEM = 3'b100;
 localparam[2:0] STATE_WRITEBACK = 3'b101;
 
-
+reg [2:0] state;
 
 // all of le le regsters
 
@@ -171,6 +170,13 @@ reg  [2:0] op_sel_reg;
 reg        sub_reg;
 reg        unsigned_reg;
 reg        arith_reg;
+reg  [1:0] op1_sel_reg;     
+reg        op2_sel_reg;     
+reg        is_branch_id;    // added (diagram: is_branch_reg)
+reg        is_jal_id;       // added (diagram: is_jal_reg)
+reg        is_jalr_id;      // added (diagram: is_jalr_reg)
+reg        illegal_id_reg;  
+reg        ebreak_id_reg;   
 
 // EX/MEM
 reg [31:0] alu_reg;
@@ -183,19 +189,17 @@ reg        memrd_en_ex;
 reg        memwr_en_ex;
 reg        is_load_ex;
 reg        is_store_ex;
+reg [31:0] pc_target_reg;   
+reg [31:0] rs2_ex_reg;      
+reg        illegal_ex_reg;  
+reg        ebreak_ex_reg;   
 
 // branch unit
 reg        is_branch_ex;
 reg        is_jal_ex;
 reg        is_jalr_ex;
-reg  [2:0] funct3_br_ex;
 reg        is_eq_reg;
 reg        is_slt_reg;
-
-// mem
-reg [31:0] aligned_addr_reg;
-reg [31:0] data_write_reg;
-reg  [3:0] mask_reg;
 
 // MEM/WB
 reg [31:0] loaded_data_reg;
@@ -209,6 +213,7 @@ reg  [1:0] alu_lo_wb;
 reg        is_load_wb;
 reg        is_store_wb;
 reg        target_misaligned_reg;
+reg [31:0] alu_wb_reg;      
 
 // trap
 reg        is_branch_wb;
@@ -218,9 +223,32 @@ reg        ebreak_wb;
 //reg        is_jal_wb;
 //reg        is_jalr_wb;
 
+// wires
+wire [31:0] pc, pc_plus4, pc_target, next_pc, jalr_target;
+reg  [31:0] pc_reg;
+wire        is_load, is_store, is_branch, is_jal, is_jalr;
+wire        illegal_inst, ebreak;
+wire  [1:0] op1_sel;
+wire        op2_sel;
+wire  [2:0] opsel;
+wire        alu_sub, alu_unsigned, alu_arith;
+wire  [1:0] wb_sel;
+wire  [5:0] imm_format;
+wire        mem_wr_en, mem_read_en, reg_wen;
+wire [31:0] rs1_rdata, rs2_rdata, imm;
+wire [31:0] alu_op1, alu_op2, alu_result;
+wire        alu_eq, alu_slt;
+wire  [1:0] pc_sel_reg;
+wire        target_misaligned;
+wire [31:0] dmem_addr, dmem_wdata, loaded_data, wb_data;
+wire  [3:0] mem_mask;
+
+
+
+wire is_stall;//  will use fr stalling
 
 // le state machine
-always(@posedge i_clk) begin
+always @(posedge i_clk) begin
     if(i_rst) begin
         state <= STATE_FETCH;
     end else begin
@@ -247,17 +275,168 @@ always(@posedge i_clk) begin
     end
 end
 
+    // using pipeline registers
+    // IF/ID
+    always @(posedge i_clk) begin
+        if (i_rst) begin
+            inst_reg    <= 32'd0;
+            pc_if_reg   <= 32'd0;
+            pc_plus4_if <= 32'd0;
+        end else begin
+            inst_reg    <= i_imem_rdata;
+            pc_if_reg   <= pc;
+            pc_plus4_if <= pc_plus4;
+        end
+    end
+
+    // ID/EX
+    always @(posedge i_clk) begin
+        if (i_rst) begin
+            a_reg          <= 32'd0;
+            b_reg          <= 32'd0;
+            imm_reg        <= 32'd0;
+            pc_id_reg      <= 32'd0;
+            pc_plus4_id    <= 32'd0;
+            rd_id_reg      <= 5'd0;
+            reg_wen_id     <= 1'b0;
+            funct3_id      <= 3'd0;
+            wb_sel_id      <= 2'd0;
+            memrd_en_id    <= 1'b0;
+            memwr_en_id    <= 1'b0;
+            is_load_id     <= 1'b0;
+            is_store_id    <= 1'b0;
+            op_sel_reg     <= 3'd0;
+            sub_reg        <= 1'b0;
+            unsigned_reg   <= 1'b0;
+            arith_reg      <= 1'b0;
+            op1_sel_reg    <= 2'd0;
+            op2_sel_reg    <= 1'b0;
+            is_branch_id   <= 1'b0;
+            is_jal_id      <= 1'b0;
+            is_jalr_id     <= 1'b0;
+            illegal_id_reg <= 1'b0;
+            ebreak_id_reg  <= 1'b0;
+        end else begin
+            a_reg          <= rs1_rdata;
+            b_reg          <= rs2_rdata;
+            imm_reg        <= imm;
+            pc_id_reg      <= pc_if_reg;
+            pc_plus4_id    <= pc_plus4_if;
+            rd_id_reg      <= inst_reg[11:7];
+            reg_wen_id     <= reg_wen;
+            funct3_id      <= inst_reg[14:12];
+            wb_sel_id      <= wb_sel;
+            memrd_en_id    <= mem_read_en;
+            memwr_en_id    <= mem_wr_en;
+            is_load_id     <= is_load;
+            is_store_id    <= is_store;
+            op_sel_reg     <= opsel;
+            sub_reg        <= alu_sub;
+            unsigned_reg   <= alu_unsigned;
+            arith_reg      <= alu_arith;
+            op1_sel_reg    <= op1_sel;
+            op2_sel_reg    <= op2_sel;
+            is_branch_id   <= is_branch;
+            is_jal_id      <= is_jal;
+            is_jalr_id     <= is_jalr;
+            illegal_id_reg <= illegal_inst;
+            ebreak_id_reg  <= ebreak;
+        end
+    end
+
+    // EX/MEM
+    always @(posedge i_clk) begin
+        if (i_rst) begin
+            alu_reg        <= 32'd0;
+            pc_plus4_ex    <= 32'd0;
+            rd_ex_reg      <= 5'd0;
+            reg_wen_ex     <= 1'b0;
+            funct3_ex      <= 3'd0;
+            wb_sel_ex      <= 2'd0;
+            memrd_en_ex    <= 1'b0;
+            memwr_en_ex    <= 1'b0;
+            is_load_ex     <= 1'b0;
+            is_store_ex    <= 1'b0;
+            pc_target_reg  <= 32'd0;
+            rs2_ex_reg     <= 32'd0;
+            illegal_ex_reg <= 1'b0;
+            ebreak_ex_reg  <= 1'b0;
+            is_branch_ex   <= 1'b0;
+            is_jal_ex      <= 1'b0;
+            is_jalr_ex     <= 1'b0;
+            is_eq_reg      <= 1'b0;
+            is_slt_reg     <= 1'b0;
+        end else begin
+            alu_reg        <= alu_result;
+            pc_plus4_ex    <= pc_plus4_id;
+            rd_ex_reg      <= rd_id_reg;
+            reg_wen_ex     <= reg_wen_id;
+            funct3_ex      <= funct3_id;
+            wb_sel_ex      <= wb_sel_id;
+            memrd_en_ex    <= memrd_en_id;
+            memwr_en_ex    <= memwr_en_id;
+            is_load_ex     <= is_load_id;
+            is_store_ex    <= is_store_id;
+            pc_target_reg  <= pc_target;
+            rs2_ex_reg     <= b_reg;
+            illegal_ex_reg <= illegal_id_reg;
+            ebreak_ex_reg  <= ebreak_id_reg;
+            is_branch_ex   <= is_branch_id;
+            is_jal_ex      <= is_jal_id;
+            is_jalr_ex     <= is_jalr_id;
+            is_eq_reg      <= alu_eq;
+            is_slt_reg     <= alu_slt;
+        end
+    end
+
+    // MEM/WB
+    always @(posedge i_clk) begin
+        if (i_rst) begin
+            loaded_data_reg       <= 32'd0;
+            pc_plus4_wb           <= 32'd0;
+            rd_wb_reg             <= 5'd0;
+            reg_wen_wb            <= 1'b0;
+            funct3_wb             <= 3'd0;
+            wb_sel_mem            <= 2'd0;
+            alu_lo_wb             <= 2'd0;
+            is_load_wb            <= 1'b0;
+            is_store_wb           <= 1'b0;
+            target_misaligned_reg <= 1'b0;
+            alu_wb_reg            <= 32'd0;
+            is_illegal_wb         <= 1'b0;
+            ebreak_wb             <= 1'b0;
+        end else begin
+            loaded_data_reg       <= loaded_data;
+            pc_plus4_wb           <= pc_plus4_ex;
+            rd_wb_reg             <= rd_ex_reg;
+            reg_wen_wb            <= reg_wen_ex;
+            funct3_wb             <= funct3_ex;
+            wb_sel_mem            <= wb_sel_ex;
+            alu_lo_wb             <= alu_reg[1:0];
+            is_load_wb            <= is_load_ex;
+            is_store_wb           <= is_store_ex;
+            target_misaligned_reg <= target_misaligned;
+            alu_wb_reg            <= alu_reg;
+            is_illegal_wb         <= illegal_ex_reg;
+            ebreak_wb             <= ebreak_ex_reg;
+        end
+    end
+
 
 
     // trap wire
 
     wire trap;
 
+    // for le stalligm
+
+    wire stall;
+
     // stop / gating (a trapping instruction must not change state)
-    wire stop      = trap | ebreak;
+    wire stop      = trap | ebreak_wb;
     wire pc_enable = ~stop;
-    wire rf_wen    = reg_wen   & ~trap;
-    wire dmem_wen  = mem_wr_en & ~trap;
+    wire rf_wen    = reg_wen_wb  & ~trap;
+    wire dmem_wen  = memwr_en_ex & ~trap;
 
     //Adding Program counting logic
     always @(posedge i_clk) begin
@@ -270,7 +449,7 @@ end
 
     // PC adders
     assign pc_plus4  = pc + 32'd4;
-    assign pc_target = pc + imm;
+    assign pc_target = pc_id_reg + imm_reg;
 
     // instruction fetch
     assign o_imem_raddr = pc;
@@ -278,12 +457,12 @@ end
     // control unit instantiation
    control i_cntl (
         .i_rst          (i_rst),
-        .i_inst         (i_imem_rdata),
-        .o_is_load      (is_load_id),
-        .o_is_store     (is_store_id),
-        .o_is_branch    (is_branch_id),
-        .o_is_jal       (is_jal_ex),
-        .o_is_jalr      (is_jalr_ex),
+        .i_inst         (inst_reg),
+        .o_is_load      (is_load),
+        .o_is_store     (is_store),
+        .o_is_branch    (is_branch),
+        .o_is_jal       (is_jal),
+        .o_is_jalr      (is_jalr),
         .o_illegal_inst (illegal_inst),
         .o_ebreak       (ebreak),
         .o_op1_sel      (op1_sel),
@@ -294,8 +473,8 @@ end
         .o_arith        (alu_arith),
         .o_wb_sel       (wb_sel),
         .o_imm_format   (imm_format),
-        .o_mem_wr_en    (memwr_en_id),
-        .o_mem_read_en  (memrd_en_id),
+        .o_mem_wr_en    (mem_wr_en),
+        .o_mem_read_en  (mem_read_en),
         .o_reg_wen      (reg_wen)
     );
 
@@ -304,26 +483,26 @@ end
         .i_clk       (i_clk),
         .i_rst       (i_rst),
         .i_rs1_raddr (inst_reg[19:15]),
-        .o_rs1_rdata (a_reg),
+        .o_rs1_rdata (rs1_rdata),
         .i_rs2_raddr (inst_reg[24:20]),
-        .o_rs2_rdata (b_reg),
+        .o_rs2_rdata (rs2_rdata),
         .i_rd_wen    (rf_wen),
-        .i_rd_waddr  (inst_reg[11:7]),
+        .i_rd_waddr  (rd_wb_reg),
         .i_rd_wdata  (wb_data)
     );
 
     // immediate generator
     imm i_imm (
-        .i_inst      (i_imem_rdata),
+        .i_inst      (inst_reg),
         .i_format    (imm_format),
         .o_immediate (imm)
     );
 
     // ALU
     alu i_alu (
-        .i_opsel    (wb_sel_id),
+        .i_opsel    (op_sel_reg),
         .i_sub      (sub_reg),
-        .i_unsigned (alu_unsigned),
+        .i_unsigned (unsigned_reg),
         .i_arith    (arith_reg),
         .i_op1      (alu_op1),
         .i_op2      (alu_op2),
@@ -334,30 +513,30 @@ end
 
     // branch control
     branch i_branch (
-        .i_is_branch         (is_branch_reg),
+        .i_is_branch         (is_branch_ex),
         .i_is_jal            (is_jal_ex),
         .i_is_jalr           (is_jalr_ex),
-        .i_funct3            (funct3_reg),
-        .i_eq                (alu_eq_reg),
-        .i_slt               (alu_slt_reg),
-        .i_next_pc           (next_pc_reg[1:0]),
+        .i_funct3            (funct3_ex),
+        .i_eq                (is_eq_reg),
+        .i_slt               (is_slt_reg),
+        .i_next_pc           (next_pc[1:0]),
         .o_pc_sel            (pc_sel_reg),
-        .o_target_misaligned (target_misaligned_reg)
+        .o_target_misaligned (target_misaligned)
     );
 
     // address / mask / store lanes (before memory)
     memory_access i_mem_access (
-        .funct3       (funct3_reg),
-        .store_data   (rs2_rdata),
-        .address      (alu_result),
-        .aligned_addr (aligned_addr_reg),
-        .mask         (mask_reg),
-        .data_write   (data_write_reg)
+        .funct3       (funct3_ex),
+        .store_data   (rs2_ex_reg),
+        .address      (alu_reg),
+        .aligned_addr (dmem_addr),
+        .mask         (mem_mask),
+        .data_write   (dmem_wdata)
     );
 
     // data memory interface (memory itself lives in the testbench)
     assign o_dmem_addr  = dmem_addr;
-    assign o_dmem_ren   = mem_read_en;
+    assign o_dmem_ren   = memrd_en_ex;
     assign o_dmem_wen   = dmem_wen;
     assign o_dmem_wdata = dmem_wdata;
     assign o_dmem_mask  = mem_mask;
@@ -373,30 +552,58 @@ end
 
 
     // Now adding mux logic
-    assign jalr_target = {alu_result[31:1], 1'b0};
+    assign jalr_target = {alu_reg[31:1], 1'b0};
 
-    assign alu_op1 = (op1_sel == 2'b00) ? rs1_rdata :
-                     (op1_sel == 2'b01) ? pc        :
-                                          32'd0;
+    assign alu_op1 = (op1_sel_reg == 2'b00) ? a_reg     :
+                     (op1_sel_reg == 2'b01) ? pc_id_reg :
+                                              32'd0;
 
-    assign alu_op2 = op2_sel ? imm : rs2_rdata;
+    assign alu_op2 = op2_sel_reg ? imm_reg : b_reg;
 
-    assign wb_data = (wb_sel == 2'b00) ? alu_reg  :
-                     (wb_sel == 2'b01) ? loaded_data_reg :
-                                         pc_plus4_wb;
+    assign wb_data = (wb_sel_mem == 2'b00) ? alu_wb_reg      :
+                     (wb_sel_mem == 2'b01) ? loaded_data_reg :
+                                             pc_plus4_wb;
 
-    assign next_pc = (pc_sel_reg == 2'b00) ? pc_plus4  :
-                     (pc_sel_reg == 2'b01) ? pc_target :
-                                         jalr_target;
+    assign next_pc = (pc_sel_reg == 2'b00) ? pc_plus4      :
+                     (pc_sel_reg == 2'b01) ? pc_target_reg :
+                                             jalr_target;
 
     trap i_trap (
-        .i_illegal_inst(illegal_inst),
+        .i_illegal_inst(is_illegal_wb),
         .i_target_misaligned(target_misaligned_reg),
         .i_addr_low(alu_lo_wb[1:0]),
-        .i_funct3(funct3_reg),
+        .i_funct3(funct3_wb),
         .i_is_load(is_load_wb),
         .i_is_store(is_store_wb),
         .o_trap(trap)
+    );
+
+
+        // hazard detection unit
+    hazard i_hazard (
+        // IF/ID (decode)
+        .rs1_dec     (inst_reg[19:15]),
+        .rs2_dec     (inst_reg[24:20]),
+        .rd_dec      (inst_reg[11:7]),
+        .reg_wen_dec (reg_wen),
+
+        // ID/EX
+        .rs1_id      (rs1_id_reg),
+        .rs2_id      (rs2_id_reg),
+        .rd_id_reg   (rd_id_reg),
+        .reg_wen_id  (reg_wen_id),
+        .memrd_en_id (memrd_en_id),
+        .memwr_en_id (memwr_en_id),
+
+        // EX/MEM
+        .rs1_ex      (rs1_ex_reg),
+        .rs2_ex      (rs2_ex_reg_addr),
+        .rd_ex_reg   (rd_ex_reg),
+        .reg_wen_ex  (reg_wen_ex),
+        .memrd_en_ex (memrd_en_ex),
+        .memwr_en_ex (memwr_en_ex),
+
+        .stall       (stall)
     );
 
 
@@ -419,4 +626,3 @@ end
 
 endmodule
 
-`default_nettype wire
