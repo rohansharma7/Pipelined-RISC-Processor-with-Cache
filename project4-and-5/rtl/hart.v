@@ -243,37 +243,14 @@ wire        target_misaligned;
 wire [31:0] dmem_addr, dmem_wdata, loaded_data, wb_data;
 wire  [3:0] mem_mask;
 
+reg  [4:0] rs1_id_reg;
+reg  [4:0] rs2_id_reg;
+reg  [4:0] rs1_ex_reg;
+reg  [4:0] rs2_ex_reg_addr;
+reg [31:0] pc_wb;
 
 
 wire is_stall;//  will use fr stalling
-
-// le state machine
-always @(posedge i_clk) begin
-    if(i_rst) begin
-        state <= STATE_FETCH;
-    end else begin
-        case(state)
-            STATE_FETCH: begin
-                state <= STATE_DECODE;
-            end
-            STATE_DECODE: begin
-                state <= STATE_EXECUTE;
-            end
-            STATE_EXECUTE: begin
-                state <= STATE_MEM;
-            end
-            STATE_MEM: begin
-                state <= STATE_WRITEBACK;
-            end
-            STATE_WRITEBACK: begin
-                state <= STATE_FETCH;
-            end
-            default: begin
-                state <= STATE_FETCH;
-            end
-        endcase
-    end
-end
 
     // using pipeline registers
     // IF/ID
@@ -304,6 +281,10 @@ end
             memrd_en_id    <= 1'b0;
             memwr_en_id    <= 1'b0;
             is_load_id     <= 1'b0;
+            rs1_id_reg      <= 5'd0;
+            rs2_id_reg      <= 5'd0;
+          //  rs1_ex_reg      <= 5'd0;
+          //  rs2_ex_reg_addr <= 5'd0;
             is_store_id    <= 1'b0;
             op_sel_reg     <= 3'd0;
             sub_reg        <= 1'b0;
@@ -322,13 +303,15 @@ end
             imm_reg        <= imm;
             pc_id_reg      <= pc_if_reg;
             pc_plus4_id    <= pc_plus4_if;
-            rd_id_reg      <= inst_reg[11:7];
+            rd_id_reg      <= inst_reg[11:7]; // inhert nst reg bits
             reg_wen_id     <= reg_wen;
-            funct3_id      <= inst_reg[14:12];
+            funct3_id      <= inst_reg[14:12];// inhert nst reg bits
             wb_sel_id      <= wb_sel;
-            memrd_en_id    <= mem_read_en;
+            memrd_en_id    <= mem_read_en;  
             memwr_en_id    <= mem_wr_en;
-            is_load_id     <= is_load;
+            is_load_id     <= is_load; //  lads
+            rs1_id_reg      <= inst_reg[19:15]; // assume levalus 
+            rs2_id_reg      <= inst_reg[24:20];
             is_store_id    <= is_store;
             op_sel_reg     <= opsel;
             sub_reg        <= alu_sub;
@@ -361,6 +344,8 @@ end
             rs2_ex_reg     <= 32'd0;
             illegal_ex_reg <= 1'b0;
             ebreak_ex_reg  <= 1'b0;
+            rs1_ex_reg      <= 5'd0;
+            rs2_ex_reg_addr <= 5'd0;
             is_branch_ex   <= 1'b0;
             is_jal_ex      <= 1'b0;
             is_jalr_ex     <= 1'b0;
@@ -374,6 +359,8 @@ end
             funct3_ex      <= funct3_id;
             wb_sel_ex      <= wb_sel_id;
             memrd_en_ex    <= memrd_en_id;
+            rs1_ex_reg      <= rs1_id_reg;
+            rs2_ex_reg_addr <= rs2_id_reg;
             memwr_en_ex    <= memwr_en_id;
             is_load_ex     <= is_load_id;
             is_store_ex    <= is_store_id;
@@ -582,8 +569,8 @@ end
         // hazard detection unit
     hazard i_hazard (
         // IF/ID (decode)
-        .rs1_dec     (inst_reg[19:15]),
-        .rs2_dec     (inst_reg[24:20]),
+        .rs1_if      (inst_reg[19:15]),
+        .rs2_if      (inst_reg[24:20]),
         .rd_dec      (inst_reg[11:7]),
         .reg_wen_dec (reg_wen),
 
@@ -610,18 +597,18 @@ end
 
     //handle retiring signal
 
-    assign o_retire_inst      =  i_imem_rdata; // instruction being retired
+    assign o_retire_inst      =  i_imem_rdata; 
     assign o_retire_trap      =  trap; // trap signal
-    assign o_retire_halt      =  ebreak; // ebreak signal
+    assign o_retire_halt      =  ebreak_wb; // ebreak signal
     assign o_retire_rs1_raddr =  imm_reg[19:15]; // rs1 address;
     assign o_retire_rs2_raddr =  imm_reg[24:20]; // rs2 address;
     assign o_retire_rs1_rdata =  a_reg; 
     assign o_retire_rs2_rdata =  b_reg; 
     assign o_retire_rd_waddr = rf_wen ? imm_reg[11:7] : 5'd0;   // make dependent on rd_waddr 
     assign o_retire_rd_wdata  =  wb_data; // rd data
-    assign o_retire_pc        =  pc; 
+    assign o_retire_pc        =  pc_wb;   // write back pc
     assign o_retire_valid     =  1'b1; 
-    assign o_retire_next_pc   =  next_pc; // next pc
+    assign o_retire_next_pc   =  next_pc; // ex/mem pc
 
 
 endmodule
