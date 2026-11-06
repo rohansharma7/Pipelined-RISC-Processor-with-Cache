@@ -1,0 +1,3 @@
+We used AI to modify the xml for formatting issues only
+We also used to debug forwarding waveforms.
+Used minimal autocomplete suggestions. 
