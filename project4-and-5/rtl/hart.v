@@ -138,11 +138,7 @@ module hart #(
 `endif
 );
 
-localparam[2:0] STATE_FETCH = 3'b001;
-localparam[2:0] STATE_DECODE = 3'b010;
-localparam[2:0] STATE_EXECUTE = 3'b011;
-localparam[2:0] STATE_MEM = 3'b100;
-localparam[2:0] STATE_WRITEBACK = 3'b101;
+
 
 
 
@@ -217,37 +213,6 @@ reg        ebreak_wb;
 
 //reg        is_jal_wb;
 //reg        is_jalr_wb;
-
-
-// le state machine
-always(@posedge i_clk) begin
-    if(i_rst) begin
-        state <= STATE_FETCH;
-    end else begin
-        case(state)
-            STATE_FETCH: begin
-                state <= STATE_DECODE;
-            end
-            STATE_DECODE: begin
-                state <= STATE_EXECUTE;
-            end
-            STATE_EXECUTE: begin
-                state <= STATE_MEM;
-            end
-            STATE_MEM: begin
-                state <= STATE_WRITEBACK;
-            end
-            STATE_WRITEBACK: begin
-                state <= STATE_FETCH;
-            end
-            default: begin
-                state <= STATE_FETCH;
-            end
-        endcase
-    end
-end
-
-
 
     // trap wire
 
