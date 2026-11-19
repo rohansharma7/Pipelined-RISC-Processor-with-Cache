@@ -167,11 +167,11 @@ module hart #(
     reg        req_pending;       // a request is in flight
     reg        req_discard;       // in-flight response is from a squashed path, drop it
     reg [31:0] req_pc;            // address of the in-flight request
-    reg        valid_fetch_inst;  // a response arrived while IF/ID was holding (parked)
-    reg [31:0] fetched_inst;      // the parked instruction
-    reg [31:0] fetched_pc;        // the parked instruction's address
-    wire       send_req;          // send a request this cycle
-    wire       valid_resp;        // a response we want to keep is arriving this cycle
+    reg        fetch_buf_valid;    
+    reg [31:0] fetch_buf_inst;
+    reg [31:0] fetch_buf_pc;
+    wire       send_req;
+    wire       valid_resp;
 
     reg [31:0] pc_reg;
     wire [31:0] pc;
@@ -266,13 +266,8 @@ module hart #(
     assign dmem_wen = mem_write_valid & ~trap_mem & ~i_rst;
     assign dmem_ren = valid_mem & mem_read_en_mem & ~trap_mem & ~i_rst;
 
-    // ---------------- memory stage handshake ----------------
-    // Loads: send once when ready, then wait for i_dmem_valid.
-    // Stores: done as soon as the write request is accepted (this memory
-    //         raises o_valid only for reads; writes commit in order).
-    assign mem_done  = ~(dmem_ren | dmem_wen)
-                     | (dmem_wen & i_dmem_ready)
-                     | (dmem_ren & dmem_sent & i_dmem_valid);
+    // Data memory handshake. Loads wait for valid. Stores finish when accepted.
+    assign mem_done  = ~(dmem_ren | dmem_wen) | (dmem_wen & i_dmem_ready) | (dmem_ren & dmem_sent & i_dmem_valid);
     assign mem_stall = ~mem_done;
     assign ifid_hold_all = ifid_hold | mem_stall;
 
@@ -285,13 +280,11 @@ module hart #(
             dmem_sent <= 1'b0;
     end
 
-    // ---------------- fetch ----------------
+    // Instruction fetch
 
-    // Send a request: memory ready, nothing in flight, nothing parked,
-    // and fetching allowed (fetch_valid is low on reset, halt, and redirect).
-    assign send_req   = i_imem_ready & ~req_pending & ~valid_fetch_inst & fetch_valid;
+    
+    assign send_req = i_imem_ready & ~req_pending & ~fetch_buf_valid & fetch_valid;
 
-    // A response arrived, it's for our request, and it hasn't been squashed.
     assign valid_resp = i_imem_valid & req_pending & ~req_discard & ~ifid_flush;
 
     assign o_imem_ren   = send_req;
@@ -300,15 +293,16 @@ module hart #(
 
     // PC: a redirect wins; otherwise advance only when a request is sent.
     always @(posedge i_clk) begin
-        if (i_rst)
+        if (i_rst) begin
             pc_reg <= RESET_ADDR;
-        else if (fetch_redirect & ~target_misaligned_ex)
+        end else if (fetch_redirect & ~target_misaligned_ex)
             pc_reg <= inst_next_pc_ex;
-        else if (send_req)
-            pc_reg <= pc_reg + 32'd4;
+        else if (send_req) begin
+           pc_reg <= pc_reg + 32'd4;
+        end
     end
 
-    // Request tracking state machine (the only block that writes req_pc).
+    // Track the outstanding instruction fetch.
     always @(posedge i_clk) begin
         if (i_rst) begin
             req_pending <= 1'b0;
@@ -317,29 +311,33 @@ module hart #(
         end else if (send_req) begin
             req_pending <= 1'b1;
             req_discard <= 1'b0;
+
             req_pc      <= pc_reg;
         end else if (i_imem_valid & req_pending) begin
-            // response arrived (kept or dropped)
             req_pending <= 1'b0;
             req_discard <= 1'b0;
         end else if (ifid_flush & req_pending) begin
-            // redirected while waiting: drop the response when it comes
+            // A redirect can squash a fetch before memory responds.
             req_discard <= 1'b1;
+            
         end
     end
 
-    // Parking spot: a response that arrives while IF/ID is holding.
+    // Buffer the returned instruction while IF/ID is stalled.
     always @(posedge i_clk) begin
         if (i_rst | ifid_flush) begin
-            valid_fetch_inst <= 1'b0;
+            fetch_buf_valid <= 1'b0;
         end else if (valid_resp & ifid_hold_all) begin
-            valid_fetch_inst <= 1'b1;
-            fetched_inst     <= i_imem_rdata;
-            fetched_pc       <= req_pc;
+            fetch_buf_valid <= 1'b1;
+
+            fetch_buf_inst  <= i_imem_rdata;
+            fetch_buf_pc    <= req_pc;
         end else if (~ifid_hold_all) begin
-            valid_fetch_inst <= 1'b0;               // drained into IF/ID
+            fetch_buf_valid <= 1'b0;
         end
     end
+
+
 
     //IF/ID
     always @(posedge i_clk) begin
@@ -347,23 +345,25 @@ module hart #(
             inst_id     <= 32'd0;
             pc_id       <= 32'd0;
             pc_plus4_id <= 32'd0;
+
             valid_id    <= 1'b0;
         end else if (ifid_flush) begin
             valid_id    <= 1'b0;
         end else if (~ifid_hold_all) begin
-            if (valid_fetch_inst) begin             // parked instruction first
+            if (fetch_buf_valid) begin         
                 valid_id    <= 1'b1;
-                inst_id     <= fetched_inst;
-                pc_id       <= fetched_pc;
-                pc_plus4_id <= fetched_pc + 32'd4;
-            end else begin                          // otherwise, whatever just arrived
+                inst_id     <= fetch_buf_inst;
+                pc_id       <= fetch_buf_pc;
+                pc_plus4_id <= fetch_buf_pc + 32'd4;
+            end else begin                       
                 valid_id <= valid_resp;
-                if (valid_resp) begin
+
+                if (valid_resp == 1) begin
                     inst_id     <= i_imem_rdata;
                     pc_id       <= req_pc;
                     pc_plus4_id <= req_pc + 32'd4;
                 end
-            end
+             end
         end
     end
 
@@ -372,9 +372,7 @@ module hart #(
     assign fwd_mem_data = link_mem ? pc_plus4_mem : alu_result_mem;
 
     // ID/EX
-    // While MEM is stalled, the instruction in EX is held. Its operands are
-    // refreshed from the forwarding muxes so a value forwarded from WB in the
-    // first stall cycle isn't lost once WB becomes a bubble.
+    // Keep forwarded operands when EX stalls and WB advances.
     always @(posedge i_clk) begin
         if (i_rst) begin
             inst_ex <= 32'd0;
@@ -455,8 +453,8 @@ module hart #(
             illegal_mem <= 1'b0;
             ebreak_mem <= 1'b0;
             valid_mem <= 1'b0;
-        end else if (mem_stall) begin
-            // hold: the load/store stays in MEM until it's done
+        end else if (mem_stall) begin 
+            // hold: the load/store stays in MEM till its done
         end else begin
             if (exmem_flush) begin
                 valid_mem <= 1'b0;
@@ -492,7 +490,7 @@ module hart #(
             trap_wb <= 1'b0;
             valid_wb <= 1'b0;
         end else if (mem_stall) begin
-            valid_wb <= 1'b0;                     // bubble while MEM waits
+            valid_wb <= 1'b0;           // bubble while MEM waits
         end else begin
             valid_wb <= valid_mem;
             inst_wb <= inst_mem;
@@ -526,10 +524,12 @@ module hart #(
             dmem_ren_wb <= 1'b0;
             dmem_wen_wb <= 1'b0;
         end else if (!mem_stall) begin
+
             pc_mem <= pc_ex;
             pc_wb <= pc_mem;
 
             inst_next_pc_mem <= inst_next_pc_ex;
+
             inst_next_pc_wb <= inst_next_pc_mem;
 
             rs1_data_mem <= rs1_fwd_ex;
@@ -537,6 +537,7 @@ module hart #(
             rs2_data_wb <= rs2_data_mem;
 
             ebreak_wb <= ebreak_mem;
+
 
             // describe the instruction leaving MEM, not this cycle's request
             dmem_addr_wb <= dmem_addr;
