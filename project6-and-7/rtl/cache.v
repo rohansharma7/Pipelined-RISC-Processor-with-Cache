@@ -93,8 +93,6 @@ module cache (
     reg [T - 1:0] tags0  [DEPTH - 1:0];
     reg [T - 1:0] tags1  [DEPTH - 1:0];
     reg [1:0] valid [DEPTH - 1:0];
-    reg       NMRU   [DEPTH - 1:0];
-    reg       MRU   [DEPTH - 1:0];
 
     localparam LOOKUPREFILL_REQ = 2'd1;
     localparam  REFILL_WAIT = 2'd0;
@@ -120,7 +118,6 @@ module cache (
 
     reg victim_r;   // way chosen on the miss
     reg write_r;    //write miss
-
     wire fill_done = refill_wait & i_mem_valid & (word_k == 2'd3);
 
     always @(posedge i_clk) begin
@@ -146,7 +143,7 @@ module cache (
     // victim way: empty way first, otherwise not-most-recently-used
     wire victim_set = ~valid0[req_set] ? 1'b0 :
                 ~valid1[req_set] ? 1'b1 :
-                ~lru[req_set];
+                ~NMRU[req_set]; // invert le bit cuz simpler
     
 
     always @(*) begin
@@ -180,14 +177,13 @@ module cache (
                              write_r             ? WRITE_THROUGH : LOOKUP;
             end
 
-            WRITE_THROUGH: begin
+          WRITE_THROUGH: begin
                 write_through = 1'b1;
-                // if read --> write to le cache
-                // in case write hit --> write to le memory and le cache
+                next_state    = i_mem_ready ? LOOKUP : WRITE_THROUGH;
             end
 
             default: begin
-                next_state = LOOKUP;
+                next_state = LOOKUP; // because we need it apparently
             end
         endcase
     end
@@ -211,7 +207,7 @@ module cache (
             word_k <= word_k + 2'd1;
     end
 
-    //  
+    //  fill le tags 
     always @(posedge i_clk) begin
         if (fill_done) begin
             if (victim_r)
@@ -237,8 +233,14 @@ module cache (
         end
     endgenerate
 
-assign  o_mem_addr  = {req_tag, req_set, word_k, 2'b00};  // sincer 
+ always @(posedge i_clk) begin
+    if (replacement_needed)
+        NMRU[req_set] <= hit1;        
+    else if (fill_done)
+        NMRU[req_set] <= victim_r;    // the way just refilled becomes MRU
+end 
 
+assign  o_mem_addr  = {req_tag, req_set, word_k, 2'b00};  // sincer 
 assign o_mem_ren = refill_req & i_mem_ready;
 assign o_mem_wen = i_mem_ready & ((lookup & hit & i_req_wen) | write_through);
 

@@ -163,15 +163,21 @@ module hart #(
 
     // all of le regsters
 
-    // fetch request tracking
-    reg        req_pending;       // a request is in flight
-    reg        req_discard;       // in-flight response is from a squashed path, drop it
-    reg [31:0] req_pc;            // address of the in-flight request
-    reg        fetch_buf_valid;    
-    reg [31:0] fetch_buf_inst;
-    reg [31:0] fetch_buf_pc;
-    wire       send_req;
-    wire       valid_resp;
+    // instruction cache
+    wire        ic_busy;          // icache miss in progress: hold the PC and stall
+    wire        ic_ren;           // fetch request to the icache
+    wire [31:0] ic_rdata;         // instruction word, valid when ~ic_busy
+    reg         ic_wait;          // already saw busy: keep ren low until it drops
+
+    // data cache 
+    wire        dc_busy;          // dcache miss / write-through in progress
+    wire        dc_ren, dc_wen;   // load / store request to the dcache
+    wire [31:0] dc_rdata;         // load word, valid when ~dc_busy
+    reg         dc_wait;          // already saw busy: keep ren/wen low until it drops
+    reg         dc_done;          // MEM's access finished, but the pipe is still stalled
+
+    // pipeline-wide stall (icache miss OR dcache miss)
+    wire        pipe_stall;
 
     reg [31:0] pc_reg;
     wire [31:0] pc;
@@ -242,9 +248,7 @@ module hart #(
     wire ifid_hold_all;               // hazard hold OR memory-stage stall
 
     // data memory stall
-    reg  dmem_sent;                   // the load in MEM has sent its request
-    wire mem_done;                    // instruction in MEM may leave this cycle
-    wire mem_stall;                   // = ~mem_done
+    wire mem_stall;                   // MEM is waiting on the dcache
 
     // forward
     wire [1:0] fwd_a_sel, fwd_b_sel;
@@ -266,78 +270,55 @@ module hart #(
     assign dmem_wen = mem_write_valid & ~trap_mem & ~i_rst;
     assign dmem_ren = valid_mem & mem_read_en_mem & ~trap_mem & ~i_rst;
 
-    // Data memory handshake. Loads wait for valid. Stores finish when accepted.
-    assign mem_done  = ~(dmem_ren | dmem_wen) | (dmem_wen & i_dmem_ready) | (dmem_ren & dmem_sent & i_dmem_valid);
-    assign mem_stall = ~mem_done;
-    assign ifid_hold_all = ifid_hold | mem_stall;
 
+    // icache: stop asserting ren once a miss has been seen
     always @(posedge i_clk) begin
         if (i_rst)
-            dmem_sent <= 1'b0;
-        else if (o_dmem_ren)
-            dmem_sent <= 1'b1;
-        else if (dmem_sent & i_dmem_valid)
-            dmem_sent <= 1'b0;
+            ic_wait <= 1'b0;
+        else
+            ic_wait <= ic_busy;
     end
 
-    // Instruction fetch
+    // dcache: MEM's request is waiting on a miss
+    always @(posedge i_clk) begin
+        if (i_rst)
+            dc_wait <= 1'b0;
+        else
+            dc_wait <= dc_busy & (dmem_ren | dmem_wen) & ~dc_done;
+    end
 
+    // dcache: MEM's access already finished but the pipe is frozen by the
+    // icache, so don't send the same load/store to the dcache again
+    always @(posedge i_clk) begin
+        if (i_rst | ~pipe_stall)
+            dc_done <= 1'b0;
+        else if ((dmem_ren | dmem_wen) & ~dc_busy)
+            dc_done <= 1'b1;
+    end
+
+    assign dc_ren = dmem_ren & ~dc_done & ~dc_wait;
+    assign dc_wen = dmem_wen & ~dc_done & ~dc_wait;
+
+    // MEM waits while its access is a dcache miss
+    assign mem_stall  = (dmem_ren | dmem_wen) & ~dc_done & dc_busy;
+    // whole pipe freezes on either cache being busy
+    assign pipe_stall = mem_stall | ic_busy;
+    assign ifid_hold_all = ifid_hold | pipe_stall;
+
+    // instruction fetch
     
-    assign send_req = i_imem_ready & ~req_pending & ~fetch_buf_valid & fetch_valid;
+    assign ic_ren = fetch_valid & ~ic_wait;
+    assign pc     = pc_reg;
 
-    assign valid_resp = i_imem_valid & req_pending & ~req_discard & ~ifid_flush;
-
-    assign o_imem_ren   = send_req;
-    assign o_imem_raddr = pc_reg;
-    assign pc           = pc_reg;
-
-    // PC: a redirect wins; otherwise advance only when a request is sent.
+    // PC: held while the icache is busy (the cache needs a steady address).
     always @(posedge i_clk) begin
-        if (i_rst) begin
+        if (i_rst)
             pc_reg <= RESET_ADDR;
-        end else if (fetch_redirect & ~target_misaligned_ex)
+        else if (fetch_redirect & ~target_misaligned_ex & ~ic_busy)
             pc_reg <= inst_next_pc_ex;
-        else if (send_req) begin
-           pc_reg <= pc_reg + 32'd4;
-        end
+        else if (fetch_valid & ~ifid_hold_all)
+            pc_reg <= pc_reg + 32'd4;
     end
-
-    // Track the outstanding instruction fetch.
-    always @(posedge i_clk) begin
-        if (i_rst) begin
-            req_pending <= 1'b0;
-            req_discard <= 1'b0;
-            req_pc      <= 32'd0;
-        end else if (send_req) begin
-            req_pending <= 1'b1;
-            req_discard <= 1'b0;
-
-            req_pc      <= pc_reg;
-        end else if (i_imem_valid & req_pending) begin
-            req_pending <= 1'b0;
-            req_discard <= 1'b0;
-        end else if (ifid_flush & req_pending) begin
-            // A redirect can squash a fetch before memory responds.
-            req_discard <= 1'b1;
-            
-        end
-    end
-
-    // Buffer the returned instruction while IF/ID is stalled.
-    always @(posedge i_clk) begin
-        if (i_rst | ifid_flush) begin
-            fetch_buf_valid <= 1'b0;
-        end else if (valid_resp & ifid_hold_all) begin
-            fetch_buf_valid <= 1'b1;
-
-            fetch_buf_inst  <= i_imem_rdata;
-            fetch_buf_pc    <= req_pc;
-        end else if (~ifid_hold_all) begin
-            fetch_buf_valid <= 1'b0;
-        end
-    end
-
-
 
     //IF/ID
     always @(posedge i_clk) begin
@@ -345,25 +326,15 @@ module hart #(
             inst_id     <= 32'd0;
             pc_id       <= 32'd0;
             pc_plus4_id <= 32'd0;
-
             valid_id    <= 1'b0;
         end else if (ifid_flush) begin
             valid_id    <= 1'b0;
         end else if (~ifid_hold_all) begin
-            if (fetch_buf_valid) begin         
-                valid_id    <= 1'b1;
-                inst_id     <= fetch_buf_inst;
-                pc_id       <= fetch_buf_pc;
-                pc_plus4_id <= fetch_buf_pc + 32'd4;
-            end else begin                       
-                valid_id <= valid_resp;
-
-                if (valid_resp == 1) begin
-                    inst_id     <= i_imem_rdata;
-                    pc_id       <= req_pc;
-                    pc_plus4_id <= req_pc + 32'd4;
-                end
-             end
+            // ~ifid_hold_all means ~ic_busy, so ic_rdata is good here
+            valid_id    <= fetch_valid;
+            inst_id     <= ic_rdata;
+            pc_id       <= pc_reg;
+            pc_plus4_id <= pc_reg + 32'd4;
         end
     end
 
@@ -399,7 +370,7 @@ module hart #(
             illegal_ex <= 1'b0;
             ebreak_ex <= 1'b0;
             valid_ex <= 1'b0;
-        end else if (mem_stall) begin
+        end else if (pipe_stall) begin
             // hold (valid_ex and everything else keep their values)
             rs1_data_ex <= rs1_fwd_ex;
             rs2_data_ex <= rs2_fwd_ex;
@@ -453,7 +424,7 @@ module hart #(
             illegal_mem <= 1'b0;
             ebreak_mem <= 1'b0;
             valid_mem <= 1'b0;
-        end else if (mem_stall) begin 
+        end else if (pipe_stall) begin
             // hold: the load/store stays in MEM till its done
         end else begin
             if (exmem_flush) begin
@@ -489,8 +460,8 @@ module hart #(
             wb_sel_wb <= 2'd0;
             trap_wb <= 1'b0;
             valid_wb <= 1'b0;
-        end else if (mem_stall) begin
-            valid_wb <= 1'b0;           // bubble while MEM waits
+        end else if (pipe_stall) begin
+            valid_wb <= 1'b0;           // bubble while the pipe is frozen
         end else begin
             valid_wb <= valid_mem;
             inst_wb <= inst_mem;
@@ -523,7 +494,7 @@ module hart #(
             dmem_mask_wb <= 4'd0;
             dmem_ren_wb <= 1'b0;
             dmem_wen_wb <= 1'b0;
-        end else if (!mem_stall) begin
+        end else if (!pipe_stall) begin
 
             pc_mem <= pc_ex;
             pc_wb <= pc_mem;
@@ -541,7 +512,7 @@ module hart #(
 
             // describe the instruction leaving MEM, not this cycle's request
             dmem_addr_wb <= dmem_addr;
-            dmem_rdata_wb <= i_dmem_rdata;
+            dmem_rdata_wb <= dc_rdata;
             dmem_wdata_wb <= dmem_wdata;
             dmem_mask_wb <= mem_mask;
             dmem_ren_wb <= dmem_ren;
@@ -638,16 +609,57 @@ module hart #(
     );
 
 
-    // data memory interface (memory itself lives in the testbench)
-    assign o_dmem_addr  = dmem_addr;
-    assign o_dmem_ren   = dmem_ren & ~dmem_sent & i_dmem_ready;   // send once
-    assign o_dmem_wen   = dmem_wen  & i_dmem_ready;
-    assign o_dmem_wdata = dmem_wdata;
-    assign o_dmem_mask  = mem_mask;
+    // caches
+    
+    cache i_icache (
+        .i_clk       (i_clk),
+        .i_rst       (i_rst),
+        // memory side
+        .i_mem_ready (i_imem_ready),
+        .o_mem_addr  (o_imem_raddr),
+        .o_mem_ren   (o_imem_ren),
+        .o_mem_wen   (),               // icache never writes
+        .o_mem_wdata (),
+        .i_mem_rdata (i_imem_rdata),
+        .i_mem_valid (i_imem_valid),
+        // CPU side
+        .o_busy      (ic_busy),
+        .i_req_addr  (pc_reg),
+        .i_req_ren   (ic_ren),
+        .i_req_wen   (1'b0),
+        .i_req_mask  (4'b1111),
+        .i_req_wdata (32'd0),
+        .o_res_rdata (ic_rdata)
+    );
 
-    // for handling reads buddy boy 
+    // data cache: loads and stores 
+    cache i_dcache (
+        .i_clk       (i_clk),
+        .i_rst       (i_rst),
+        // memory side
+        .i_mem_ready (i_dmem_ready),
+        .o_mem_addr  (o_dmem_addr),
+        .o_mem_ren   (o_dmem_ren),
+        .o_mem_wen   (o_dmem_wen),
+        .o_mem_wdata (o_dmem_wdata),
+        .i_mem_rdata (i_dmem_rdata),
+        .i_mem_valid (i_dmem_valid),
+        // CPU side
+        .o_busy      (dc_busy),
+        .i_req_addr  (dmem_addr),
+        .i_req_ren   (dc_ren),
+        .i_req_wen   (dc_wen),
+        .i_req_mask  (mem_mask),
+        .i_req_wdata (dmem_wdata),
+        .o_res_rdata (dc_rdata)
+    );
+
+    // the cache always reads/writes whole words (it does the masking itself)
+    assign o_dmem_mask = 4'b1111;
+
+    // for handling reads buddy boy
     data_loader i_data_ld (
-        .read_data   (i_dmem_rdata),
+        .read_data   (dc_rdata),
         .mask        (mem_mask),
         .funct3      (inst_mem[14:12]),
         .loaded_data (loaded_data_mem)
