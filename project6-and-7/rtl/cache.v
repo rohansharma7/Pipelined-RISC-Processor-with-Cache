@@ -92,12 +92,12 @@ module cache (
     reg [   31:0] datas1 [DEPTH - 1:0][D - 1:0];
     reg [T - 1:0] tags0  [DEPTH - 1:0];
     reg [T - 1:0] tags1  [DEPTH - 1:0];
-    reg [1:0] valid [DEPTH - 1:0];
+    reg [DEPTH-1:0] mru;
 
-    localparam LOOKUPREFILL_REQ = 2'd1;
-    localparam  REFILL_WAIT = 2'd0;
-    localparam   = 2'd2;
-    localparam  WRITE_THROUGH = 2'd3;
+    localparam LOOKUP        = 2'd0;
+    localparam REFILL_REQ    = 2'd1;
+    localparam REFILL_WAIT   = 2'd2;
+    localparam WRITE_THROUGH = 2'd3;
 
     wire [T-1:0] req_tag  = i_req_addr[31:O+S];    
     wire [S-1:0] req_set  = i_req_addr[O+S-1:O];   
@@ -109,7 +109,8 @@ module cache (
     reg refill_wait;
     reg write_through;
 
-    reg [1:0] word_k;   // word/ k as described in state machine
+    reg [1:0] word_k;      // Next refill word to receive.
+    reg [1:0] send_word;   // Next refill word to request.
     reg [1:0] curr_state;
     reg [1:0] next_state;
 
@@ -118,7 +119,9 @@ module cache (
 
     reg victim_r;   // way chosen on the miss
     reg write_r;    //write miss
-    wire fill_done = refill_wait & i_mem_valid & (word_k == 2'd3);
+
+    wire refill_valid = ~i_rst & refill_wait & i_mem_valid;
+    wire fill_done = refill_valid & (word_k == 2'd3);
 
     always @(posedge i_clk) begin
         if (i_rst) begin
@@ -127,10 +130,15 @@ module cache (
             valid1     <= {DEPTH{1'b0}};
         end else begin
             curr_state <= next_state;
-            if (fill_done & ~victim_r) 
+
+
+            if (fill_done & ~victim_r) begin
                 valid0[req_set] <= 1'b1;
-            if (fill_done &  victim_r) 
+            end
+
+            if (fill_done &  victim_r) begin
                 valid1[req_set] <= 1'b1;
+            end
         end
     end
 
@@ -143,7 +151,18 @@ module cache (
     // victim way: empty way first, otherwise not-most-recently-used
     wire victim_set = ~valid0[req_set] ? 1'b0 :
                 ~valid1[req_set] ? 1'b1 :
-                ~NMRU[req_set]; // invert le bit cuz simpler
+                ~mru[req_set];
+
+    always @(posedge i_clk) begin
+        if (i_rst) begin
+            mru <= {DEPTH{1'b0}};
+        end else if (fill_done) begin
+            mru[req_set] <= victim_r;
+        end else if ((lookup & hit & i_req_ren) | o_mem_wen) begin
+            mru[req_set] <= hit1;
+
+        end
+    end
     
 
     always @(*) begin
@@ -157,39 +176,37 @@ module cache (
         case (curr_state)
             LOOKUP: begin
                 lookup     = 1'b1;
-                next_state = (miss & (i_req_ren | i_req_wen)) ? REFILL_REQ :
-                             (hit & i_req_wen & ~i_mem_ready) ? WRITE_THROUGH : LOOKUP;
+                next_state = (miss & (i_req_ren | i_req_wen)) ? REFILL_REQ : (hit & i_req_wen & ~i_mem_ready) ? WRITE_THROUGH : LOOKUP;
 
-                //if not in cache
-                    // move to refill request
-                    // otw move to write_through
+                // miss starts a refill, a store hit only waits if memory isnt ready
             end
 
             REFILL_REQ: begin
                 refill_req = 1'b1;
-                next_state = i_mem_ready ? REFILL_WAIT : REFILL_REQ;
+                refill_wait = 1'b1;
+                next_state = (i_mem_ready & (send_word == 2'd3)) ? REFILL_WAIT : REFILL_REQ;
             end
 
             REFILL_WAIT: begin
                 refill_wait = 1'b1;
-                next_state = ~i_mem_valid        ? REFILL_WAIT   :
-                             (word_k != 2'd3)    ? REFILL_REQ    :
-                             write_r             ? WRITE_THROUGH : LOOKUP;
+
+                next_state = fill_done ? (write_r ? WRITE_THROUGH : LOOKUP) : REFILL_WAIT;
             end
 
-          WRITE_THROUGH: begin
+            WRITE_THROUGH: begin
                 write_through = 1'b1;
-                next_state    = i_mem_ready ? LOOKUP : WRITE_THROUGH;
+                next_state = i_mem_ready ? LOOKUP : WRITE_THROUGH;
             end
 
             default: begin
-                next_state = LOOKUP; // because we need it apparently
+                next_state = LOOKUP;
+
             end
         endcase
     end
 
 
-// deal with victim loop and miss handle logic 
+    // save the way we're filling and if this was a store 
     always @(posedge i_clk) begin
         if (lookup & miss) begin
             victim_r <= victim_set;   // replace which way 
@@ -197,23 +214,32 @@ module cache (
         end
     end
 
-    // word counter k: 0 on a miss, add each time le data arrives
+    // count requests and replies separately
     always @(posedge i_clk) begin
-        if (i_rst)
+        if (i_rst | (lookup & miss)) begin
             word_k <= 2'd0;
-        else if (lookup & miss)
-            word_k <= 2'd0;
-        else if (refill_wait & i_mem_valid)
-            word_k <= word_k + 2'd1;
+
+            send_word <= 2'd0;
+        end else begin
+            if (refill_valid) begin
+                word_k <= word_k + 2'd1;
+            end
+
+            if (o_mem_ren) begin
+                send_word <= send_word + 2'd1;
+            end
+        end
     end
 
-    //  fill le tags 
+    // set the tag once all 4 words are back  
     always @(posedge i_clk) begin
         if (fill_done) begin
-            if (victim_r)
+            if (victim_r) begin
                 tags1[req_set] <= req_tag;
-            else
+            end else begin
                 tags0[req_set] <= req_tag;
+            end
+
         end
     end
 
@@ -222,32 +248,31 @@ module cache (
     generate
         for (w = 0; w < D; w = w + 1) begin : loop_fill_words
             always @(posedge i_clk) begin
-                // wait for valid signal each time, since we 
-                if (refill_wait & i_mem_valid & (word_k == w)) begin
-                    if (victim_r)
-                        datas1[req_set][w] <= i_mem_rdata;             
-                    else
+                // write the refill word or the merged store word 
+                if (refill_valid & (word_k == w)) begin
+                    if (victim_r) begin
+                        datas1[req_set][w] <= i_mem_rdata;
+                    end else begin
                         datas0[req_set][w] <= i_mem_rdata;
+                    end
+                end else if (o_mem_wen & (req_word == w)) begin
+                    if (hit1) begin
+                        datas1[req_set][w] <= o_mem_wdata;
+                    end else begin
+                        datas0[req_set][w] <= o_mem_wdata;
+                    end
                 end
             end
         end
     endgenerate
 
- always @(posedge i_clk) begin
-    if (replacement_needed)
-        NMRU[req_set] <= hit1;        
-    else if (fill_done)
-        NMRU[req_set] <= victim_r;    // the way just refilled becomes MRU
-end 
 
-assign  o_mem_addr  = {req_tag, req_set, word_k, 2'b00};  // sincer 
-assign o_mem_ren = refill_req & i_mem_ready;
-assign o_mem_wen = i_mem_ready & ((lookup & hit & i_req_wen) | write_through);
-
-assign o_busy = miss | ~lookup; 
-assign o_res_rdata =  hit1 ? datas1[req_set][req_word] : datas0[req_set][req_word];
- // need to implement MRU type of deal
-    
+    assign o_mem_addr = {req_tag, req_set, refill_req ? send_word : req_word, 2'b00};
+    assign o_mem_ren = ~i_rst & refill_req & i_mem_ready;
+    assign o_mem_wen = ~i_rst & i_mem_ready & ((lookup & hit & i_req_wen) | write_through);
+    assign o_mem_wdata = (o_res_rdata & ~{{8{i_req_mask[3]}}, {8{i_req_mask[2]}}, {8{i_req_mask[1]}}, {8{i_req_mask[0]}}}) | (i_req_wdata & {{8{i_req_mask[3]}}, {8{i_req_mask[2]}}, {8{i_req_mask[1]}}, {8{i_req_mask[0]}}});
+    assign o_busy = ~i_rst & (~lookup | miss | (i_req_wen & ~i_mem_ready));
+    assign o_res_rdata = hit1 ? datas1[req_set][req_word] : datas0[req_set][req_word];
 endmodule
 
 `default_nettype wire
