@@ -123,10 +123,23 @@ module cache (
     wire refill_valid = ~i_rst & refill_wait & i_mem_valid;
     wire fill_done = refill_valid & (word_k == 2'd3);
 
+    // store buffer so write hits dont wait on le memory
+    reg [31:0] store_buf_addr [0:3];
+    reg [31:0] store_buf_data [0:3];
+    reg [1:0]  buf_head;
+    reg [1:0]  buf_tail;
+    reg [2:0]  buf_count;
+    wire       buf_pending = (buf_count != 3'd0);
+    wire       buf_full    = (buf_count == 3'd4);
+    wire       buf_send    = ~i_rst & buf_pending & i_mem_ready;
+    wire       buf_room    = ~buf_full | buf_send;
+    wire       store_ok;
+    wire [31:0] store_word;
+
     always @(posedge i_clk) begin
         if (i_rst) begin
             curr_state <= LOOKUP;
-            valid0     <= {DEPTH{1'b0}};   // clear all 32 sets
+            valid0     <= {DEPTH{1'b0}};
             valid1     <= {DEPTH{1'b0}};
         end else begin
             curr_state <= next_state;
@@ -148,7 +161,7 @@ module cache (
     wire hit  = hit0 | hit1;
     wire miss = (i_req_ren | i_req_wen) & ~hit;
 
-    // victim way: empty way first, otherwise not-most-recently-used
+    // empty way first, else le not mru one
     wire victim_set = ~valid0[req_set] ? 1'b0 :
                 ~valid1[req_set] ? 1'b1 :
                 ~mru[req_set];
@@ -158,7 +171,7 @@ module cache (
             mru <= {DEPTH{1'b0}};
         end else if (fill_done) begin
             mru[req_set] <= victim_r;
-        end else if ((lookup & hit & i_req_ren) | o_mem_wen) begin
+        end else if ((lookup & hit & i_req_ren) | store_ok) begin
             mru[req_set] <= hit1;
 
         end
@@ -176,15 +189,13 @@ module cache (
         case (curr_state)
             LOOKUP: begin
                 lookup     = 1'b1;
-                next_state = (miss & (i_req_ren | i_req_wen)) ? REFILL_REQ : (hit & i_req_wen & ~i_mem_ready) ? WRITE_THROUGH : LOOKUP;
-
-                // miss starts a refill, a store hit only waits if memory isnt ready
+                next_state = (miss & (i_req_ren | i_req_wen)) ? REFILL_REQ : (hit & i_req_wen & ~buf_room) ? WRITE_THROUGH : LOOKUP;
             end
 
             REFILL_REQ: begin
                 refill_req = 1'b1;
                 refill_wait = 1'b1;
-                next_state = (i_mem_ready & (send_word == 2'd3)) ? REFILL_WAIT : REFILL_REQ;
+                next_state = (o_mem_ren & (send_word == 2'd3)) ? REFILL_WAIT : REFILL_REQ;
             end
 
             REFILL_WAIT: begin
@@ -195,7 +206,7 @@ module cache (
 
             WRITE_THROUGH: begin
                 write_through = 1'b1;
-                next_state = i_mem_ready ? LOOKUP : WRITE_THROUGH;
+                next_state = buf_room ? LOOKUP : WRITE_THROUGH;
             end
 
             default: begin
@@ -209,8 +220,8 @@ module cache (
     // save the way we're filling and if this was a store 
     always @(posedge i_clk) begin
         if (lookup & miss) begin
-            victim_r <= victim_set;   // replace which way 
-            write_r  <= i_req_wen;    // remember read vs write (ren/wen drop next cycle)
+            victim_r <= victim_set;
+            write_r  <= i_req_wen;
         end
     end
 
@@ -255,11 +266,11 @@ module cache (
                     end else begin
                         datas0[req_set][w] <= i_mem_rdata;
                     end
-                end else if (o_mem_wen & (req_word == w)) begin
+                end else if (store_ok & (req_word == w)) begin
                     if (hit1) begin
-                        datas1[req_set][w] <= o_mem_wdata;
+                        datas1[req_set][w] <= store_word;
                     end else begin
-                        datas0[req_set][w] <= o_mem_wdata;
+                        datas0[req_set][w] <= store_word;
                     end
                 end
             end
@@ -267,11 +278,35 @@ module cache (
     endgenerate
 
 
-    assign o_mem_addr = {req_tag, req_set, refill_req ? send_word : req_word, 2'b00};
-    assign o_mem_ren = ~i_rst & refill_req & i_mem_ready;
-    assign o_mem_wen = ~i_rst & i_mem_ready & ((lookup & hit & i_req_wen) | write_through);
-    assign o_mem_wdata = (o_res_rdata & ~{{8{i_req_mask[3]}}, {8{i_req_mask[2]}}, {8{i_req_mask[1]}}, {8{i_req_mask[0]}}}) | (i_req_wdata & {{8{i_req_mask[3]}}, {8{i_req_mask[2]}}, {8{i_req_mask[1]}}, {8{i_req_mask[0]}}});
-    assign o_busy = ~i_rst & (~lookup | miss | (i_req_wen & ~i_mem_ready));
+    
+    assign store_ok   = ~i_rst & buf_room & ((lookup & hit & i_req_wen) | write_through);
+    assign store_word = (o_res_rdata & ~{{8{i_req_mask[3]}}, {8{i_req_mask[2]}}, {8{i_req_mask[1]}}, {8{i_req_mask[0]}}}) | (i_req_wdata & {{8{i_req_mask[3]}}, {8{i_req_mask[2]}}, {8{i_req_mask[1]}}, {8{i_req_mask[0]}}});
+
+    // push on a store, pop when le memory takes it
+    always @(posedge i_clk) begin
+        if (i_rst) begin
+            buf_head  <= 2'd0;
+            buf_tail  <= 2'd0;
+            buf_count <= 3'd0;
+        end else begin
+            if (store_ok) begin
+                store_buf_addr[buf_tail] <= {req_tag, req_set, req_word, 2'b00};
+                store_buf_data[buf_tail] <= store_word;
+                buf_tail            <= buf_tail + 2'd1;
+            end
+            if (buf_send) begin
+                buf_head <= buf_head + 2'd1;
+            end
+            buf_count <= buf_count + {2'b00, store_ok} - {2'b00, buf_send};
+        end
+    end
+
+    // stores go out first, refill only once buffer is empty
+    assign o_mem_addr  = buf_pending ? store_buf_addr[buf_head] : {req_tag, req_set, send_word, 2'b00};
+    assign o_mem_ren   = ~i_rst & refill_req & i_mem_ready & ~buf_pending;
+    assign o_mem_wen   = buf_send;
+    assign o_mem_wdata = store_buf_data[buf_head];
+    assign o_busy = ~i_rst & (~lookup | miss | (hit & i_req_wen & ~buf_room));
     assign o_res_rdata = hit1 ? datas1[req_set][req_word] : datas0[req_set][req_word];
 endmodule
 
