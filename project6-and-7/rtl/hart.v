@@ -170,6 +170,10 @@ module hart #(
     reg        fetch_buf_valid;    
     reg [31:0] fetch_buf_inst;
     reg [31:0] fetch_buf_pc;
+    reg [31:0] req_pred_next;        // guess  in-flight request
+    reg [31:0] fetch_buf_pred_next;  // gues with the parked inst
+    wire [31:0] pred_next_if;        // where fetch pc_reg (target or pc+4)
+    wire [31:0] fetch_pred_next;     // guess coming out of fetch
     wire       send_req;
     wire       valid_resp;
 
@@ -179,6 +183,7 @@ module hart #(
 
     // IF/ID
     reg [31:0] inst_id, pc_id, pc_plus4_id;
+    reg [31:0] pred_next_id;
     reg valid_id;
 
     // ID
@@ -201,6 +206,8 @@ module hart #(
     reg is_load_ex, is_store_ex;
     reg mem_read_en_ex, mem_wr_en_ex, reg_wen_ex;
     reg illegal_ex, ebreak_ex, valid_ex;
+    reg [31:0] pred_next_ex;    // what fetch guessed comes after this inst
+    wire mispredict_ex;         // guess was wrong, redirect to inst_next_pc_ex
 
     // branch predictor
     wire        pred_taken_if;
@@ -286,6 +293,8 @@ module hart #(
     assign valid_resp = ~icache_busy & (req_pending | send_req) &
                         ~req_discard & ~ifid_flush;
     assign fetch_pc = req_pending ? req_pc : pc_reg;
+    assign pred_next_if    = pred_taken_if ? pred_target_if : pc_reg + 32'd4;
+    assign fetch_pred_next = req_pending ? req_pred_next : pred_next_if;
 
     cache i_icache (
         .i_clk       (i_clk),
@@ -313,7 +322,7 @@ module hart #(
         end else if (fetch_redirect & ~mem_stall & ~target_misaligned_ex)
              pc_reg <= inst_next_pc_ex;
         else if (send_req) begin
-           pc_reg <= pc_reg + 32'd4;
+           pc_reg <= pred_next_if;   // follow le predictor
 
         end
     end
@@ -324,11 +333,13 @@ module hart #(
             req_pending <= 1'b0;
             req_discard <= 1'b0;
             req_pc      <= 32'd0;
+            req_pred_next <= 32'd0;
         end else if (send_req & icache_busy) begin
             req_pending <= 1'b1;
             req_discard <= 1'b0;
 
-            req_pc      <= pc_reg;
+            req_pc        <= pc_reg;
+            req_pred_next <= pred_next_if;
         end else if (~icache_busy & req_pending) begin
             req_pending <= 1'b0;
             req_discard <= 1'b0;
@@ -348,6 +359,7 @@ module hart #(
 
             fetch_buf_inst  <= icache_rdata;
             fetch_buf_pc    <= fetch_pc;
+            fetch_buf_pred_next <= fetch_pred_next;
         end else if (~ifid_hold_all) begin
             fetch_buf_valid <= 1'b0;
         end
@@ -361,23 +373,26 @@ module hart #(
             inst_id     <= 32'd0;
             pc_id       <= 32'd0;
             pc_plus4_id <= 32'd0;
+            pred_next_id <= 32'd0;
 
             valid_id    <= 1'b0;
         end else if (ifid_flush) begin
             valid_id    <= 1'b0;
         end else if (~ifid_hold_all) begin
-            if (fetch_buf_valid) begin         
+            if (fetch_buf_valid) begin
                 valid_id    <= 1'b1;
                 inst_id     <= fetch_buf_inst;
                 pc_id       <= fetch_buf_pc;
                 pc_plus4_id <= fetch_buf_pc + 32'd4;
-            end else begin                       
+                pred_next_id <= fetch_buf_pred_next;
+            end else begin
                 valid_id <= valid_resp;
 
                 if (valid_resp == 1) begin
                     inst_id     <= icache_rdata;
                     pc_id       <= fetch_pc;
                     pc_plus4_id <= fetch_pc + 32'd4;
+                    pred_next_id <= fetch_pred_next;
                 end
              end
         end
@@ -415,6 +430,7 @@ module hart #(
             illegal_ex <= 1'b0;
             ebreak_ex <= 1'b0;
             valid_ex <= 1'b0;
+            pred_next_ex <= 32'd0;
         end else if (mem_stall) begin
             rs1_data_ex <= rs1_fwd_ex;
             rs2_data_ex <= rs2_fwd_ex;
@@ -428,6 +444,7 @@ module hart #(
             inst_ex <= inst_id;
             pc_ex <= pc_id;
             pc_plus4_ex <= pc_plus4_id;
+            pred_next_ex <= pred_next_id;
             rs1_data_ex <= rs1_data_id;
             rs2_data_ex <= rs2_data_id;
             imm_ex <= imm_id;
@@ -639,14 +656,14 @@ module hart #(
         .o_target_misaligned (target_misaligned_ex)
     );
 
-    // branch predictor (outputs not used yet)
+    // branch predictor
     bpred i_bpred (
         .i_clk         (i_clk),
         .i_rst         (i_rst),
         .i_fetch_pc    (pc_reg),
         .o_pred_taken  (pred_taken_if),
         .o_pred_target (pred_target_if),
-        .i_update      (valid_ex & (is_branch_ex | is_jal_ex | is_jalr_ex) & ~mem_stall),
+        .i_update      (valid_ex & (is_branch_ex | is_jal_ex | is_jalr_ex) & ~mem_stall & ~target_misaligned_ex),
         .i_update_pc   (pc_ex),
         .i_taken       (pc_sel_ex != 2'b00),
         .i_target      (inst_next_pc_ex)
@@ -710,6 +727,8 @@ module hart #(
                             (pc_sel_ex == 2'b01) ? pc_target_ex :
                                                 {alu_result_ex[31:1], 1'b0};
 
+    // wrong guess if where we actually go != where fetch went
+    assign mispredict_ex = (inst_next_pc_ex != pred_next_ex);
     trap i_trap (
         .i_illegal_inst(illegal_mem),
         .i_target_misaligned(target_misaligned_mem),
@@ -731,7 +750,7 @@ module hart #(
         .i_mem_read_en_ex (mem_read_en_ex),
         .i_trap_mem       (trap_mem),
         .i_ebreak_mem     (ebreak_mem),
-        .i_pc_sel_ex      (pc_sel_ex),
+        .i_mispredict_ex  (mispredict_ex),
         .o_pc_enable      (pc_enable),
         .o_fetch_redirect (fetch_redirect),
         .o_ifid_hold      (ifid_hold),

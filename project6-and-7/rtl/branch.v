@@ -24,6 +24,6 @@ module branch (
                                     ((i_funct3 == 3'b110) &&  i_slt) ||  // bltu
                                     ((i_funct3 == 3'b111) && !i_slt)) ? 2'b01 : 2'b00
                    : 2'b00;
-    
+
 
 endmodule

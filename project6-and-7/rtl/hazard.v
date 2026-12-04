@@ -12,7 +12,7 @@ module hazard (
     input  wire        i_mem_read_en_ex,
     input  wire        i_trap_mem,
     input  wire        i_ebreak_mem,
-    input  wire [1:0]  i_pc_sel_ex,
+    input  wire        i_mispredict_ex,
 
     output reg         o_pc_enable,
     output reg         o_fetch_redirect,
@@ -28,7 +28,7 @@ module hazard (
     wire stop_mem, redirect_ex, load_use;
 
     assign stop_mem = i_valid_mem && (i_trap_mem || i_ebreak_mem);
-    assign redirect_ex = i_valid_ex && (i_pc_sel_ex != 2'b00);
+    assign redirect_ex = i_valid_ex && i_mispredict_ex;  // only flush when le guess was wrong
 
     always @(*) begin
         uses_rs1 = 1'b0;
