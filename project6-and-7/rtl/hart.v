@@ -202,6 +202,10 @@ module hart #(
     reg mem_read_en_ex, mem_wr_en_ex, reg_wen_ex;
     reg illegal_ex, ebreak_ex, valid_ex;
 
+    // branch predictor
+    wire        pred_taken_if;
+    wire [31:0] pred_target_if;
+
     // branch unit
     reg is_branch_ex, is_jal_ex, is_jalr_ex;
     wire [31:0] pc_target_ex, inst_next_pc_ex;
@@ -633,6 +637,19 @@ module hart #(
         .i_next_pc           (inst_next_pc_ex[1:0]),
         .o_pc_sel            (pc_sel_ex),
         .o_target_misaligned (target_misaligned_ex)
+    );
+
+    // branch predictor (outputs not used yet)
+    bpred i_bpred (
+        .i_clk         (i_clk),
+        .i_rst         (i_rst),
+        .i_fetch_pc    (pc_reg),
+        .o_pred_taken  (pred_taken_if),
+        .o_pred_target (pred_target_if),
+        .i_update      (valid_ex & (is_branch_ex | is_jal_ex | is_jalr_ex) & ~mem_stall),
+        .i_update_pc   (pc_ex),
+        .i_taken       (pc_sel_ex != 2'b00),
+        .i_target      (inst_next_pc_ex)
     );
 
 
