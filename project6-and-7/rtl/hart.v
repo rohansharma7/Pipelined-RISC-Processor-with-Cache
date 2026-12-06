@@ -685,7 +685,7 @@ module hart #(
 
     assign o_dmem_mask = 4'b1111;
 
-    cache i_dcache (
+    dcache i_dcache (
         .i_clk       (i_clk),
         .i_rst       (i_rst),
         .i_mem_ready (i_dmem_ready),
