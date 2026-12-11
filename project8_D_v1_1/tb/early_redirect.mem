@@ -1,0 +1,14 @@
+// Directed IF test, little endian bytes. Wrong-path ebreaks must not retire.
+6f 00 80 00 // 00: jal x0,08
+73 00 10 00
+93 00 30 00 // 08: addi x1,x0,3
+6f 00 40 01 // 0c: jal x0,20
+73 00 10 00
+@20
+93 80 f0 ff // 20: addi x1,x1,-1
+63 9e 00 00 // 24: bne x1,x0,40
+03 21 00 00 // 28: lw x2,0(x0)
+73 00 10 00 // 2c: ebreak
+@40
+23 20 10 00 // 40: sw x1,0(x0)
+6f f0 df fd // 44: jal x0,20

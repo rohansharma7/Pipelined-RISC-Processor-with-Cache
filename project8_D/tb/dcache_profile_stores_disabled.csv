@@ -1,0 +1,14 @@
+workload,latency,interval,mode,cycles,retired,cpi,mem_stalls,if_stalls,load_use,redirects,reads_at_halt,writes_at_halt,backing_reads_after_drain,backing_writes_after_drain,loads,stores,main_hits,main_misses,victim_hits,load_misses,store_misses,backing_load_misses,early_completions,background_after_early,ifetch_stalls,load_use_stalls,early_offset0,early_offset1,early_offset2,early_offset3,miss_response_cycles,gross_response_savings,net_execution_cycle_savings,younger_load_wait_cycles,younger_store_wait_cycles,fifo_full_block_cycles,refill_store_delay_cycles,nonmem_exmem_background,nonmem_memwb_background,retired_background,original_retired_background,younger_retired_background,branches_background,redirects_background,store_accepts,store_completions,store_enqueues,store_fifo_peak,backing_loads_by_offset
+A-array1024,4,2,disabled,9285,7700,1.2058,768,32,767,10,256,768,256,768,768,768,1472,64,0,64,0,64,0,0,32,767,0,0,0,0,768,448,384,0,0,0,0,0,0,0,0,0,0,0,768,768,768,1,64 0 0 0
+A-array1536,4,2,disabled,19935,11540,1.7275,7200,29,1151,10,2304,1152,2304,1152,1152,1152,1728,576,0,288,288,288,0,0,29,1151,0,0,0,0,3456,2016,1728,0,0,0,0,0,0,0,0,0,0,0,1152,1152,1152,1,288 0 0 0
+A-array256,4,2,disabled,2373,1940,1.2232,192,32,191,10,64,192,64,192,192,192,368,16,0,16,0,16,0,0,32,191,0,0,0,0,192,112,96,0,0,0,0,0,0,0,0,0,0,0,192,192,192,1,16 0 0 0
+C-matmul4,4,2,disabled,1538,641,2.3994,148,631,0,90,48,16,48,16,128,16,132,12,0,8,4,8,0,0,631,0,0,0,0,0,96,56,49,0,0,0,0,0,0,0,0,0,0,0,16,16,16,1,8 0 0 0
+D-sort,4,2,disabled,1252,1022,1.225,48,27,120,18,16,240,16,240,240,240,476,4,0,4,0,4,0,0,27,120,0,0,0,0,48,28,12,0,0,0,0,0,0,0,0,0,0,0,240,240,240,1,4 0 0 0
+E-burst-read,4,2,disabled,1316,515,2.5553,769,37,0,2,132,384,132,384,32,384,383,33,0,32,1,32,0,0,37,0,0,0,0,0,632,224,133,0,0,124,217,0,0,0,0,0,0,0,384,384,384,4,32 0 0 0
+E-cold,4,2,disabled,3439,303,11.3498,3120,28,0,2,960,240,960,240,0,240,0,240,0,0,240,0,0,0,28,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,240,240,240,1,0 0 0 0
+E-hits,4,2,disabled,804,451,1.7827,317,34,0,2,4,383,4,384,0,384,383,1,0,0,1,0,0,0,34,0,0,0,0,0,0,0,0,0,0,304,0,0,0,0,0,0,0,0,384,384,384,4,0 0 0 0
+E-mixed,4,2,disabled,918,835,1.0994,39,52,0,2,12,384,12,384,384,384,765,3,0,0,3,0,0,0,52,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,384,384,384,1,0 0 0 0
+F-store-adj,4,2,disabled,618,482,1.2822,25,16,95,2,8,96,8,96,96,96,190,2,0,1,1,1,0,0,16,95,0,0,0,0,12,7,2,0,0,0,0,0,0,0,0,0,0,0,96,96,96,1,1 0 0 0
+F-store-gap,4,2,disabled,524,482,1.0871,25,16,0,2,8,96,8,96,96,96,190,2,0,1,1,1,0,0,16,0,0,0,0,0,12,7,3,0,0,0,0,0,0,0,0,0,0,0,96,96,96,1,1 0 0 0
+A-array1536,7,3,disabled,23404,11540,2.0281,10656,48,1151,10,2304,1152,2304,1152,1152,1152,1728,576,0,288,288,288,0,0,48,1151,0,0,0,0,5184,2880,1728,0,0,0,0,0,0,0,0,0,0,0,1152,1152,1152,1,288 0 0 0
+E-burst-read,7,3,disabled,1929,515,3.7456,1339,71,0,2,132,384,132,384,32,384,383,33,0,32,1,32,0,0,71,0,0,0,0,0,948,320,140,0,0,372,310,0,0,0,0,0,0,0,384,384,384,4,32 0 0 0
